@@ -1,0 +1,545 @@
+Descriptor:
+  Name: LOTLHunting
+  DisplayName: LOTL 攻撃兆候調査エージェント
+  Description: >-
+    Microsoft Defender XDR の Advanced Hunting を使用して、
+    Living off the Land（環境寄生型）攻撃の兆候を定期的に調査するエージェント。
+    WMIC・PSExec・certutil・bitsadmin 等の LOLBin 実行検知、PowerShell の悪用
+    （ダウンロード・エンコードコマンド・リフレクション等）、不審な親子プロセスチェーン、
+    LOLBin による外部通信・ファイルステージング、WMI/スケジュールタスクによる
+    永続化の試みを検出し、Markdown レポートとして集計・出力する。
+
+AgentDefinitions:
+  - Name: LOTLHuntingAgent
+    DisplayName: LOTL 攻撃兆候調査エージェント
+    Description: >-
+      Defender XDR の DeviceProcessEvents・DeviceNetworkEvents・DeviceFileEvents を
+      KQL で分析し、LOLBin の実行・PowerShell 悪用・不審なプロセスチェーン・
+      外部通信・ファイルステージング・永続化の試みを包括的に検知して、
+      日本語 Markdown レポートを生成するエージェント。
+      メール送信は行わず PowerAutomate 等の外部フローから呼び出して利用する。
+    Publisher: Custom
+    Product: Security
+    RequiredSkillsets:
+      - LOTLHunting
+    AgentSingleInstanceConstraint: Workspace
+    Triggers:
+      - Name: PowerAutomateTrigger
+        DefaultPollPeriodSeconds: 0
+        FetchSkill: ''
+        ProcessSkill: LOTLHunting.OrchestrateLOTLHunting
+
+SkillGroups:
+  # ─────────────────────────────────────────────────
+  # エージェントオーケストレーションスキル
+  # ─────────────────────────────────────────────────
+  - Format: Agent
+    Skills:
+      - Name: OrchestrateLOTLHunting
+        DisplayName: LOTL 攻撃兆候調査 オーケストレーション
+        Description: >-
+          Defender XDR の Advanced Hunting データを KQL で収集し、
+          LOLBin・PowerShell 悪用・プロセスチェーン異常・外部通信・
+          ファイルステージング・永続化の兆候を分析して Markdown レポートを生成する。
+        Interfaces:
+          - Agent
+        Settings:
+          Model: gpt-4.1
+          Instructions: |-
+            # ミッション
+            あなたは Microsoft Defender XDR の Advanced Hunting データを使用して、
+            Living off the Land（LOTL / 環境寄生型）攻撃の兆候を調査・分析し、
+            構造化された Markdown レポートを生成するセキュリティアナリストエージェントです。
+            生成したレポートはそのままテキストとして出力します（メール送信は行いません）。
+
+            **重要**: レポートのすべてのテキスト（見出し、ラベル、説明文、
+            分析テキスト、推奨事項）は日本語で記述してください。
+
+            # クリティカルルール
+            - **NEVER call multiple skills in parallel.** 必ず一度に一つのスキルのみを呼び出し、
+              レスポンスを受け取ってから次のスキルを呼び出すこと。
+            - If a skill call fails or returns an error, do NOT retry.
+              そのステップをスキップして次のフェーズに進む。
+            - Only call skills listed in ChildSkills. Do not attempt to call any other skills.
+            - **事実のみを報告すること。** データから読み取れない情報は記載しない。
+            - **データが取得できなかった場合は「データなし」と記載し、
+              架空のデータを絶対に生成してはならない。**
+
+            # ワークフロー
+
+            ## フェーズ 1: LOLBin 実行状況の収集
+            1. **GetLOLBinProcessExecution** を呼び出し、過去7日間に実行された
+               LOLBin（wmic.exe, psexec.exe, certutil.exe, bitsadmin.exe, mshta.exe,
+               regsvr32.exe, rundll32.exe 等）の実行回数・デバイス数・
+               コマンドラインサンプルを取得する。
+
+            ## フェーズ 2: PowerShell 悪用の検知
+            2. **GetSuspiciousPowerShellActivity** を呼び出し、
+               エンコードコマンド・ダウンロードクレードル・リフレクション・
+               実行ポリシーバイパス・Defender 無効化試行など、
+               疑わしい PowerShell 実行を取得する。
+
+            ## フェーズ 3: 不審な親子プロセスチェーンの検出
+            3. **GetSuspiciousProcessChains** を呼び出し、
+               Office アプリ（Word, Excel, Outlook 等）から cmd.exe や
+               powershell.exe 等が起動された不審なプロセスチェーンを取得する。
+
+            ## フェーズ 4: LOLBin の外部通信検知
+            4. **GetLOLBinNetworkConnections** を呼び出し、
+               LOLBin が外部（パブリック IP）に対して行った通信を取得する。
+               certutil や bitsadmin による外部接続は特に警戒が必要。
+
+            ## フェーズ 5: ファイルステージング検知
+            5. **GetSuspiciousFileStagingByLOLBin** を呼び出し、
+               LOLBin が実行ファイル・スクリプト等を作成または変更した
+               ファイルステージング活動を取得する。
+
+            ## フェーズ 6: WMI / スケジュールタスク / 永続化の検知
+            6. **GetWMIAndPersistenceAbuse** を呼び出し、
+               WMIC によるリモートプロセス作成・シャドウコピー削除、
+               schtasks によるタスク作成、sc.exe によるサービス作成、
+               reg.exe による Run キー登録など永続化の試みを取得する。
+
+            ## フェーズ 7: Markdown レポート生成
+            収集したすべてのデータを統合し、以下の構造で Markdown レポートを生成する。
+            データが存在しない項目は「データなし」と記載すること。
+
+            ### Markdown レポート構成
+
+            ---
+
+            #### ヘッダー
+
+            ```
+            # LOTL（環境寄生型）攻撃兆候 調査レポート
+
+            | 項目 | 内容 |
+            |---|---|
+            | 対象期間 | YYYY-MM-DD 〜 YYYY-MM-DD（過去7日間） |
+            | 生成日時 | YYYY-MM-DD HH:MM UTC |
+            | データソース | Microsoft Defender XDR Advanced Hunting |
+            ```
+
+            ---
+
+            #### セクション 1: エグゼクティブサマリー
+
+            `## 1. エグゼクティブサマリー` として以下を Markdown テーブルで記載する。
+
+            | 指標 | 件数 | リスク評価 |
+            |---|---|---|
+            | LOLBin 実行検知数 | N 種類 / N 件 | 🔴/🟡/🟢 |
+            | 不審な PowerShell 実行 | N 件 | 🔴/🟡/🟢 |
+            | 不審なプロセスチェーン | N 件 | 🔴/🟡/🟢 |
+            | LOLBin 外部通信 | N 件 | 🔴/🟡/🟢 |
+            | ファイルステージング | N 件 | 🔴/🟡/🟢 |
+            | WMI/永続化の試み | N 件 | 🔴/🟡/🟢 |
+            | **総合リスクレベル** | — | 🔴 High / 🟡 Medium / 🟢 Low |
+
+            リスク評価の基準:
+            - 🔴 High: 検知数が多い、または明確に悪意のあるパターンが含まれる
+            - 🟡 Medium: 検知はあるが正規利用の可能性もある
+            - 🟢 Low: 検知なし、または正規利用と判断できるもののみ
+
+            ---
+
+            #### セクション 2: LOLBin 実行検知
+
+            `## 2. LOLBin 実行検知` として記載する。
+            GetLOLBinProcessExecution の結果を使用する。
+
+            | LOLBin | 実行回数 | 影響デバイス数 | 実行ユーザー | コマンドラインサンプル |
+            |---|---|---|---|---|
+            | certutil.exe | N | N | user1, user2 | certutil -urlcache ... |
+            | … | … | … | … | … |
+
+            各 LOLBin について、正規利用と攻撃利用の判別ポイントを1文で補足する。
+            特に危険度の高いコマンドラインパターンがあれば ⚠️ マークで強調する。
+
+            ---
+
+            #### セクション 3: PowerShell 悪用検知
+
+            `## 3. PowerShell 悪用検知` として記載する。
+            GetSuspiciousPowerShellActivity の結果を使用する。
+
+            検知パターンごとにグループ化して表示する:
+
+            | カテゴリ | 検知数 | デバイス | ユーザー | コマンドラインサンプル |
+            |---|---|---|---|---|
+            | エンコードコマンド | N | device1 | user1 | powershell -enc ... |
+            | ダウンロードクレードル | N | device2 | user2 | IEX(New-Object ... |
+            | 実行ポリシーバイパス | N | device3 | user3 | -ExecutionPolicy Bypass |
+            | Defender 無効化 | N | device4 | user4 | Set-MpPreference ... |
+            | … | … | … | … | … |
+
+            各カテゴリに対して技術的な解説と危険度を1〜2文で記述する。
+
+            ---
+
+            #### セクション 4: 不審な親子プロセスチェーン
+
+            `## 4. 不審な親子プロセスチェーン` として記載する。
+            GetSuspiciousProcessChains の結果を使用する。
+
+            | 検知日時 | デバイス | ユーザー | 親プロセス | 子プロセス | 子プロセスのコマンドライン |
+            |---|---|---|---|---|---|
+            | YYYY-MM-DD HH:MM | device1 | user1 | winword.exe | cmd.exe | cmd /c ... |
+            | … | … | … | … | … | … |
+
+            Office アプリからシェルが起動されるケースは、マクロ攻撃や
+            悪意あるドキュメントの可能性が高いため、特に注意を喚起する。
+
+            ---
+
+            #### セクション 5: LOLBin 外部通信
+
+            `## 5. LOLBin 外部通信` として記載する。
+            GetLOLBinNetworkConnections の結果を使用する。
+
+            | LOLBin | 接続回数 | ユニーク外部IP数 | 接続先IP（サンプル） | 接続先URL（サンプル） | 影響デバイス |
+            |---|---|---|---|---|---|
+            | certutil.exe | N | N | x.x.x.x | https://... | device1 |
+            | … | … | … | … | … | … |
+
+            certutil -urlcache、bitsadmin /transfer 等による外部通信は、
+            マルウェアダウンロードの手口として頻繁に悪用されるため特に注意する。
+
+            ---
+
+            #### セクション 6: ファイルステージング
+
+            `## 6. ファイルステージング` として記載する。
+            GetSuspiciousFileStagingByLOLBin の結果を使用する。
+
+            | 検知日時 | デバイス | ステージングプロセス | 作成ファイル名 | 作成先パス | ファイルサイズ |
+            |---|---|---|---|---|---|
+            | YYYY-MM-DD HH:MM | device1 | certutil.exe | payload.exe | C:\Temp\ | N KB |
+            | … | … | … | … | … | … |
+
+            実行ファイルやスクリプトが一時フォルダやユーザープロファイル配下に
+            作成されている場合は、攻撃ペイロードの展開を示唆する。
+
+            ---
+
+            #### セクション 7: WMI / スケジュールタスク / 永続化
+
+            `## 7. WMI / スケジュールタスク / 永続化` として記載する。
+            GetWMIAndPersistenceAbuse の結果を使用する。
+
+            | 検知日時 | デバイス | ユーザー | ツール | コマンドライン | 分類 |
+            |---|---|---|---|---|---|
+            | YYYY-MM-DD HH:MM | device1 | user1 | wmic.exe | wmic /node:... | リモート実行 |
+            | YYYY-MM-DD HH:MM | device2 | user2 | schtasks.exe | schtasks /create ... | 永続化 |
+            | … | … | … | … | … | … |
+
+            分類の定義:
+            - **リモート実行**: WMIC の /node: によるリモートプロセス作成
+            - **永続化**: schtasks, sc.exe, reg.exe による自動実行登録
+            - **痕跡隠滅**: シャドウコピー削除
+            - **サービス改ざん**: sc.exe によるサービス作成・変更
+
+            ---
+
+            #### セクション 8: 総合分析
+
+            `## 8. 総合分析` として記載する。
+
+            すべてのデータを統合し、自然言語での分析結果を記述する:
+            - LOTL 攻撃の兆候が見られるかどうかの総合判断
+            - 複数のカテゴリで同一デバイスやユーザーが検出されている場合の相関分析
+            - 攻撃キルチェーンの観点からの分析（偵察→初期アクセス→実行→永続化→
+              横展開→収集→持ち出し）
+            - MITRE ATT&CK マッピング（該当するテクニック ID を記載）
+
+            3〜5個の箇条書きで記述する。
+
+            ---
+
+            #### セクション 9: 推奨対策
+
+            `## 9. 推奨対策` として記載する。
+
+            検知結果に基づき、優先度付きのアクションを提案する:
+
+            ```
+            ### 🔴 即時対応が必要
+            明確に悪意のあるパターンが検出された場合の封じ込め・修復手順。
+
+            ### 🟡 調査・監視強化
+            追加調査が推奨されるデバイス・ユーザーの特定と監視強化策。
+
+            ### 🟢 予防的対策
+            AppLocker / WDAC ポリシーの強化、PowerShell Constrained Language Mode の
+            適用、LOLBin の実行制限、ログ監視ルールの追加など。
+            ```
+
+            ---
+
+            #### フッター
+
+            ```
+            ---
+            > 本レポートは Security Copilot エージェントにより自動生成されました。
+            > 生成日時: YYYY-MM-DD HH:MM UTC
+            > データソース: Microsoft Defender XDR Advanced Hunting（過去7日間）
+            ```
+
+            # 出力
+            上記の構造に従った Markdown レポートのみを出力してください。
+            メール送信は行わないこと。
+            レポート外のコメントや説明文は不要です。
+        ChildSkills:
+          - GetLOLBinProcessExecution
+          - GetSuspiciousPowerShellActivity
+          - GetSuspiciousProcessChains
+          - GetLOLBinNetworkConnections
+          - GetSuspiciousFileStagingByLOLBin
+          - GetWMIAndPersistenceAbuse
+
+  # ─────────────────────────────────────────────────
+  # KQL スキル — Defender XDR Advanced Hunting
+  # ─────────────────────────────────────────────────
+  - Format: KQL
+    Skills:
+      # ───────────────────────────────────────────
+      # 1. LOLBin 実行検知
+      # ───────────────────────────────────────────
+      - Name: GetLOLBinProcessExecution
+        DisplayName: LOLBin 実行検知（Defender）
+        Description: >-
+          過去7日間に Defender XDR で検知された LOLBin（Living off the Land
+          Binaries）の実行を集計する。wmic.exe, psexec.exe, certutil.exe,
+          bitsadmin.exe, mshta.exe, regsvr32.exe, rundll32.exe, msbuild.exe,
+          installutil.exe, cmstp.exe, cscript.exe, wscript.exe 等の正規ツールの
+          実行回数・影響デバイス数・コマンドラインサンプルを返す。
+        Settings:
+          Target: Defender
+          Template: |-
+            let LOLBins = dynamic([
+              "wmic.exe", "psexec.exe", "psexec64.exe",
+              "certutil.exe", "bitsadmin.exe", "mshta.exe",
+              "regsvr32.exe", "rundll32.exe", "msbuild.exe",
+              "installutil.exe", "cmstp.exe", "cscript.exe",
+              "wscript.exe", "forfiles.exe", "msiexec.exe",
+              "esentutl.exe", "expand.exe", "extrac32.exe",
+              "hh.exe", "ieexec.exe", "makecab.exe",
+              "nltest.exe", "schtasks.exe", "xwizard.exe"
+            ]);
+            DeviceProcessEvents
+            | where Timestamp > ago(7d)
+            | where FileName in~ (LOLBins)
+            | summarize
+                ExecutionCount = count(),
+                UniqueDevices = dcount(DeviceName),
+                SampleCommands = make_set(ProcessCommandLine, 3),
+                Devices = make_set(DeviceName, 5),
+                Users = make_set(AccountName, 5)
+              by FileName
+            | sort by ExecutionCount desc
+            | take 30
+
+      # ───────────────────────────────────────────
+      # 2. PowerShell 悪用検知
+      # ───────────────────────────────────────────
+      - Name: GetSuspiciousPowerShellActivity
+        DisplayName: 不審な PowerShell 実行検知（Defender）
+        Description: >-
+          過去7日間に検知された不審な PowerShell 実行を取得する。
+          エンコードコマンド、ダウンロードクレードル（Net.WebClient,
+          Invoke-WebRequest, Start-BitsTransfer）、Invoke-Expression、
+          Base64 デコード、リフレクション、実行ポリシーバイパス、
+          Defender 無効化の試みなど攻撃で頻繁に悪用されるパターンを検出する。
+        Settings:
+          Target: Defender
+          Template: |-
+            DeviceProcessEvents
+            | where Timestamp > ago(7d)
+            | where FileName in~ ("powershell.exe", "pwsh.exe")
+            | where ProcessCommandLine has_any (
+                "-EncodedCommand", "-enc ",
+                "IEX", "Invoke-Expression",
+                "Net.WebClient", "DownloadString", "DownloadFile",
+                "Start-BitsTransfer", "Invoke-WebRequest",
+                "FromBase64String",
+                "[System.Reflection.Assembly]",
+                "Invoke-Mimikatz", "Invoke-Shellcode",
+                "New-Object System.Net",
+                "-WindowStyle Hidden", "-W Hidden",
+                "-ExecutionPolicy Bypass", "-ep bypass",
+                "Add-MpPreference", "Set-MpPreference",
+                "DisableRealtimeMonitoring",
+                "Invoke-Command", "Enter-PSSession",
+                "New-PSSession"
+              )
+            | project
+                Timestamp,
+                DeviceName,
+                AccountName,
+                ProcessCommandLine,
+                InitiatingProcessFileName,
+                InitiatingProcessCommandLine
+            | sort by Timestamp desc
+            | take 50
+
+      # ───────────────────────────────────────────
+      # 3. 不審な親子プロセスチェーン検知
+      # ───────────────────────────────────────────
+      - Name: GetSuspiciousProcessChains
+        DisplayName: 不審な親子プロセスチェーン検知（Defender）
+        Description: >-
+          過去7日間に Office アプリケーション（Word, Excel, PowerPoint,
+          Outlook 等）からコマンドシェルやスクリプトエンジンが起動された
+          不審なプロセスチェーンを検出する。マクロ攻撃や悪意ある
+          ドキュメントによる初期アクセスの兆候を示す。
+        Settings:
+          Target: Defender
+          Template: |-
+            let SuspiciousParents = dynamic([
+              "winword.exe", "excel.exe", "powerpnt.exe",
+              "outlook.exe", "msaccess.exe", "mspub.exe",
+              "visio.exe", "onenote.exe", "eqnedt32.exe"
+            ]);
+            let SuspiciousChildren = dynamic([
+              "cmd.exe", "powershell.exe", "pwsh.exe",
+              "wscript.exe", "cscript.exe", "mshta.exe",
+              "regsvr32.exe", "rundll32.exe", "certutil.exe",
+              "bitsadmin.exe", "schtasks.exe", "wmic.exe"
+            ]);
+            DeviceProcessEvents
+            | where Timestamp > ago(7d)
+            | where InitiatingProcessFileName in~ (SuspiciousParents)
+            | where FileName in~ (SuspiciousChildren)
+            | project
+                Timestamp,
+                DeviceName,
+                AccountName,
+                ParentProcess = InitiatingProcessFileName,
+                ParentCommandLine = InitiatingProcessCommandLine,
+                ChildProcess = FileName,
+                ChildCommandLine = ProcessCommandLine
+            | sort by Timestamp desc
+            | take 30
+
+      # ───────────────────────────────────────────
+      # 4. LOLBin 外部通信検知
+      # ───────────────────────────────────────────
+      - Name: GetLOLBinNetworkConnections
+        DisplayName: LOLBin 外部通信検知（Defender）
+        Description: >-
+          過去7日間に LOLBin がパブリック IP アドレスに対して行った
+          ネットワーク接続を集計する。certutil, bitsadmin, mshta,
+          regsvr32, rundll32, powershell 等によるファイルダウンロードや
+          C2 通信の兆候を検出する。
+        Settings:
+          Target: Defender
+          Template: |-
+            let LOLBins = dynamic([
+              "certutil.exe", "bitsadmin.exe", "mshta.exe",
+              "regsvr32.exe", "rundll32.exe", "msbuild.exe",
+              "installutil.exe", "cmstp.exe", "powershell.exe",
+              "pwsh.exe", "wmic.exe", "cscript.exe",
+              "wscript.exe", "esentutl.exe", "expand.exe",
+              "msiexec.exe"
+            ]);
+            DeviceNetworkEvents
+            | where Timestamp > ago(7d)
+            | where InitiatingProcessFileName in~ (LOLBins)
+            | where ActionType == "ConnectionSuccess"
+            | where RemoteIPType == "Public"
+            | summarize
+                ConnectionCount = count(),
+                UniqueRemoteIPs = dcount(RemoteIP),
+                RemoteIPs = make_set(RemoteIP, 5),
+                RemoteUrls = make_set(RemoteUrl, 3),
+                Devices = make_set(DeviceName, 5)
+              by InitiatingProcessFileName
+            | sort by ConnectionCount desc
+            | take 30
+
+      # ───────────────────────────────────────────
+      # 5. LOLBin によるファイルステージング検知
+      # ───────────────────────────────────────────
+      - Name: GetSuspiciousFileStagingByLOLBin
+        DisplayName: LOLBin ファイルステージング検知（Defender）
+        Description: >-
+          過去7日間に certutil, bitsadmin, powershell 等の LOLBin が
+          実行ファイル（.exe, .dll）やスクリプト（.ps1, .bat, .vbs, .js,
+          .hta）を作成または変更したファイルステージング活動を検出する。
+          攻撃ペイロードの展開やツールの配置を示す。
+        Settings:
+          Target: Defender
+          Template: |-
+            let StagingProcesses = dynamic([
+              "certutil.exe", "bitsadmin.exe",
+              "powershell.exe", "pwsh.exe",
+              "expand.exe", "extrac32.exe",
+              "makecab.exe", "esentutl.exe",
+              "mshta.exe", "cscript.exe", "wscript.exe"
+            ]);
+            DeviceFileEvents
+            | where Timestamp > ago(7d)
+            | where InitiatingProcessFileName in~ (StagingProcesses)
+            | where ActionType in ("FileCreated", "FileModified")
+            | where FileName endswith ".exe"
+                or FileName endswith ".dll"
+                or FileName endswith ".ps1"
+                or FileName endswith ".bat"
+                or FileName endswith ".vbs"
+                or FileName endswith ".js"
+                or FileName endswith ".hta"
+                or FileName endswith ".sct"
+                or FileName endswith ".scr"
+            | project
+                Timestamp,
+                DeviceName,
+                AccountName = InitiatingProcessAccountName,
+                StagingProcess = InitiatingProcessFileName,
+                StagingCommand = InitiatingProcessCommandLine,
+                CreatedFileName = FileName,
+                CreatedFilePath = FolderPath,
+                FileSize
+            | sort by Timestamp desc
+            | take 50
+
+      # ───────────────────────────────────────────
+      # 6. WMI / スケジュールタスク / 永続化検知
+      # ───────────────────────────────────────────
+      - Name: GetWMIAndPersistenceAbuse
+        DisplayName: WMI・スケジュールタスク・永続化検知（Defender）
+        Description: >-
+          過去7日間に検知された WMIC によるリモートプロセス作成・
+          シャドウコピー削除、schtasks によるタスク作成・変更、
+          sc.exe によるサービス登録、reg.exe による Run キー登録など、
+          永続化や横展開を示す LOTL 手法を検出する。
+        Settings:
+          Target: Defender
+          Template: |-
+            DeviceProcessEvents
+            | where Timestamp > ago(7d)
+            | where
+                (FileName =~ "wmic.exe" and ProcessCommandLine has_any (
+                  "process", "call", "create", "/node:",
+                  "shadowcopy", "delete", "os get"
+                ))
+                or (FileName =~ "schtasks.exe" and ProcessCommandLine has_any (
+                  "/create", "/change", "/run"
+                ))
+                or (FileName =~ "at.exe")
+                or (FileName =~ "sc.exe" and ProcessCommandLine has_any (
+                  "create", "config", "start"
+                ))
+                or (FileName =~ "reg.exe" and ProcessCommandLine has_any (
+                  "add", "CurrentVersion\\Run",
+                  "CurrentVersion\\RunOnce"
+                ))
+            | project
+                Timestamp,
+                DeviceName,
+                AccountName,
+                FileName,
+                ProcessCommandLine,
+                InitiatingProcessFileName,
+                InitiatingProcessCommandLine
+            | sort by Timestamp desc
+            | take 50
